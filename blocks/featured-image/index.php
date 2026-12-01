@@ -4,6 +4,10 @@
   Description: Block which shows featured image
 */
 
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
 class SoliFeaturedImageBlock {
   function __construct() {
     add_action('init', array($this, 'adminAssets'));

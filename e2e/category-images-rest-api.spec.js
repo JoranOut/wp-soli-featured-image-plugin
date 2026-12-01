@@ -11,6 +11,8 @@ const {
 	authenticatedRest,
 	createCategory,
 	createTopLevelCategory,
+	createAttachment,
+	ensureOrkestenParent,
 } = require( './helpers' );
 
 const CATEGORY_IMAGES_ROUTE = '/soli_featured_image/v1/category-images';
@@ -66,13 +68,15 @@ test.describe( 'Category images REST API', () => {
 		const nonce = await loginAndGetNonce( page );
 		const enabled = await createCategory( page, nonce, 'Enabled ' + Date.now() );
 		const disabled = await createCategory( page, nonce, 'Disabled ' + Date.now() );
+		const enabledImage = await createAttachment( page, nonce );
+		const disabledImage = await createAttachment( page, nonce );
 
 		const update = await authenticatedRest( page, nonce, {
 			route: CATEGORY_IMAGES_ROUTE,
 			method: 'POST',
 			body: [
-				{ category_id: enabled.id, enabled: true, image_id: 4242 },
-				{ category_id: disabled.id, enabled: false, image_id: 1717 },
+				{ category_id: enabled.id, enabled: true, image_id: enabledImage },
+				{ category_id: disabled.id, enabled: false, image_id: disabledImage },
 			],
 		} );
 
@@ -86,11 +90,11 @@ test.describe( 'Category images REST API', () => {
 		);
 		expect( updatedEnabled ).toMatchObject( {
 			enabled: true,
-			image_id: 4242,
+			image_id: enabledImage,
 		} );
 		expect( updatedDisabled ).toMatchObject( {
 			enabled: false,
-			image_id: 1717,
+			image_id: disabledImage,
 		} );
 
 		// The public endpoint only exposes the categories that were enabled.
@@ -100,26 +104,123 @@ test.describe( 'Category images REST API', () => {
 		const published = await response.json();
 		expect(
 			published.find( ( item ) => item.category_id === enabled.id )
-		).toMatchObject( { name: enabled.name, image_id: 4242 } );
+		).toMatchObject( { name: enabled.name, image_id: enabledImage } );
 		expect(
 			published.find( ( item ) => item.category_id === disabled.id )
 		).toBeUndefined();
 	} );
 
-	test( 'sanitizes the stored image id', async ( { page } ) => {
+	test( 'accepts an image id sent as a numeric string', async ( { page } ) => {
 		const nonce = await loginAndGetNonce( page );
-		const category = await createCategory( page, nonce, 'Sanitized ' + Date.now() );
+		const category = await createCategory( page, nonce, 'String id ' + Date.now() );
+		const image = await createAttachment( page, nonce );
 
 		const update = await authenticatedRest( page, nonce, {
 			route: CATEGORY_IMAGES_ROUTE,
 			method: 'POST',
-			body: [ { category_id: category.id, enabled: true, image_id: '-12abc' } ],
+			body: [ { category_id: category.id, enabled: true, image_id: String( image ) } ],
 		} );
 
 		expect( update.status ).toBe( 200 );
 		expect(
 			update.body.find( ( item ) => item.category_id === category.id ).image_id
-		).toBe( 12 );
+		).toBe( image );
+	} );
+
+	test( 'clears the image with an empty or zero id', async ( { page } ) => {
+		const nonce = await loginAndGetNonce( page );
+		const category = await createCategory( page, nonce, 'Cleared ' + Date.now() );
+		const image = await createAttachment( page, nonce );
+
+		for ( const cleared of [ 0, '' ] ) {
+			await authenticatedRest( page, nonce, {
+				route: CATEGORY_IMAGES_ROUTE,
+				method: 'POST',
+				body: [ { category_id: category.id, image_id: image } ],
+			} );
+			const update = await authenticatedRest( page, nonce, {
+				route: CATEGORY_IMAGES_ROUTE,
+				method: 'POST',
+				body: [ { category_id: category.id, image_id: cleared } ],
+			} );
+
+			expect( update.status ).toBe( 200 );
+			expect(
+				update.body.find( ( item ) => item.category_id === category.id ).image_id
+			).toBe( 0 );
+		}
+	} );
+
+	test( 'refuses an image id that is not an image attachment', async ( { page } ) => {
+		const nonce = await loginAndGetNonce( page );
+		const category = await createCategory( page, nonce, 'Refused ' + Date.now() );
+		const image = await createAttachment( page, nonce );
+		const textFile = await createAttachment( page, nonce, {
+			filename: `notes-${ Date.now() }.txt`,
+			mime: 'text/plain',
+			base64: btoa( 'not an image' ),
+		} );
+		const post = await authenticatedRest( page, nonce, {
+			route: '/wp/v2/posts',
+			method: 'POST',
+			body: { title: 'Not an attachment', status: 'draft' },
+		} );
+
+		await authenticatedRest( page, nonce, {
+			route: CATEGORY_IMAGES_ROUTE,
+			method: 'POST',
+			body: [ { category_id: category.id, enabled: true, image_id: image } ],
+		} );
+
+		for ( const imageId of [ textFile, 999999, post.body.id, '-12abc', -5 ] ) {
+			const update = await authenticatedRest( page, nonce, {
+				route: CATEGORY_IMAGES_ROUTE,
+				method: 'POST',
+				body: [ { category_id: category.id, enabled: false, image_id: imageId } ],
+			} );
+
+			expect( update.status, `image_id ${ imageId }` ).toBe( 400 );
+			expect( update.body.code ).toBe( 'invalid_image_id' );
+		}
+
+		// Nothing from the refused requests was stored, not even `enabled`.
+		const all = await authenticatedRest( page, nonce, { route: ALL_CATEGORIES_ROUTE } );
+		expect( all.body.find( ( item ) => item.category_id === category.id ) ).toMatchObject( {
+			enabled: true,
+			image_id: image,
+		} );
+	} );
+
+	test( 'keeps saving when a stored image was deleted from the media library', async ( {
+		page,
+	} ) => {
+		const nonce = await loginAndGetNonce( page );
+		const category = await createCategory( page, nonce, 'Deleted image ' + Date.now() );
+		const image = await createAttachment( page, nonce );
+
+		await authenticatedRest( page, nonce, {
+			route: CATEGORY_IMAGES_ROUTE,
+			method: 'POST',
+			body: [ { category_id: category.id, enabled: false, image_id: image } ],
+		} );
+		const deleted = await authenticatedRest( page, nonce, {
+			route: `/wp/v2/media/${ image }`,
+			method: 'DELETE',
+			body: { force: true },
+		} );
+		expect( deleted.status ).toBe( 200 );
+
+		// The settings modal resends the stored id along with the change.
+		const update = await authenticatedRest( page, nonce, {
+			route: CATEGORY_IMAGES_ROUTE,
+			method: 'POST',
+			body: [ { category_id: category.id, enabled: true, image_id: image } ],
+		} );
+
+		expect( update.status ).toBe( 200 );
+		expect(
+			update.body.find( ( item ) => item.category_id === category.id ).enabled
+		).toBe( true );
 	} );
 
 	test( 'never lists or saves a category outside the orkesten parent', async ( {
@@ -146,7 +247,7 @@ test.describe( 'Category images REST API', () => {
 		const update = await authenticatedRest( page, nonce, {
 			route: CATEGORY_IMAGES_ROUTE,
 			method: 'POST',
-			body: [ { category_id: outsider.id, enabled: true, image_id: 99 } ],
+			body: [ { category_id: outsider.id, enabled: true, image_id: 0 } ],
 		} );
 		expect( update.status ).toBe( 200 );
 		expect(
@@ -162,26 +263,40 @@ test.describe( 'Category images REST API', () => {
 		).toBeUndefined();
 	} );
 
-	test( 'ignores stale enabled-meta on a category outside the orkesten parent', async ( {
+	test( 'core\'s categories endpoint cannot write the plugin\'s term meta', async ( {
 		page,
-		request,
 	} ) => {
 		const nonce = await loginAndGetNonce( page );
-		// Set the plugin's term meta directly through core's terms endpoint,
-		// bypassing the plugin's save guard - the read side must still filter.
+		const image = await createAttachment( page, nonce );
+		const meta = { soli_featured_image_enabled: true, soli_featured_image_id: image };
+
+		// On create and on update, outside the orkesten parent.
 		const outsider = await createTopLevelCategory(
 			page,
 			nonce,
-			'Stale ' + Date.now(),
-			{ soli_featured_image_enabled: true, soli_featured_image_id: 123 }
+			'Core write ' + Date.now(),
+			meta
 		);
+		await authenticatedRest( page, nonce, {
+			route: `/wp/v2/categories/${ outsider.id }`,
+			method: 'POST',
+			body: { meta },
+		} );
 
-		const response = await request.get( restUrl( CATEGORY_IMAGES_ROUTE ) );
-		expect( response.status() ).toBe( 200 );
-		const published = await response.json();
-		expect(
-			published.find( ( item ) => item.category_id === outsider.id )
-		).toBeUndefined();
+		// Moving it under the parent makes it readable through the plugin's
+		// endpoint, which shows that nothing was stored.
+		const moved = await authenticatedRest( page, nonce, {
+			route: `/wp/v2/categories/${ outsider.id }`,
+			method: 'POST',
+			body: { parent: await ensureOrkestenParent( page, nonce ) },
+		} );
+		expect( moved.status ).toBe( 200 );
+
+		const all = await authenticatedRest( page, nonce, { route: ALL_CATEGORIES_ROUTE } );
+		expect( all.body.find( ( item ) => item.category_id === outsider.id ) ).toMatchObject( {
+			enabled: false,
+			image_id: 0,
+		} );
 	} );
 
 	test( 'rejects items without a category id', async ( { page } ) => {
@@ -216,7 +331,7 @@ test.describe( 'Category images REST API', () => {
 		const update = await authenticatedRest( page, nonce, {
 			route: CATEGORY_IMAGES_ROUTE,
 			method: 'POST',
-			body: [ { category_id: 999999, enabled: true, image_id: 1 } ],
+			body: [ { category_id: 999999, enabled: true, image_id: 0 } ],
 		} );
 
 		expect( update.status ).toBe( 200 );

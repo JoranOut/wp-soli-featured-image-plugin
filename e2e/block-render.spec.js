@@ -12,6 +12,7 @@ const {
 	loginAndGetNonce,
 	authenticatedRest,
 	createCategory,
+	createAttachment,
 	expectNoPhpDiagnostics,
 } = require( './helpers' );
 
@@ -29,10 +30,11 @@ test.describe( 'Featured image block front-end', () => {
 		// An opted-in category on the post proves the block stays silent even
 		// when it previously had something to show.
 		const enabled = await createCategory( adminPage, nonce, 'Harmonie ' + Date.now() );
+		const image = await createAttachment( adminPage, nonce );
 		const update = await authenticatedRest( adminPage, nonce, {
 			route: '/soli_featured_image/v1/category-images',
 			method: 'POST',
-			body: [ { category_id: enabled.id, enabled: true, image_id: 1 } ],
+			body: [ { category_id: enabled.id, enabled: true, image_id: image } ],
 		} );
 		expect( update.status ).toBe( 200 );
 

@@ -225,9 +225,9 @@ async function ensureOrkestenParent( page, nonce ) {
 }
 
 /**
- * Negative-test helper: a category OUTSIDE the orkesten parent. `meta` can
- * pre-set the plugin's term meta directly through core's terms endpoint,
- * simulating stale enabled-meta that the plugin's own save guard would refuse.
+ * Negative-test helper: a category OUTSIDE the orkesten parent. `meta` is sent
+ * along to core's terms endpoint, to prove the plugin's term meta cannot be
+ * written that way.
  */
 async function createTopLevelCategory( page, nonce, name, meta = undefined ) {
 	const { status, body } = await authenticatedRest( page, nonce, {
@@ -264,7 +264,46 @@ async function createCategory( page, nonce, name ) {
 	return { id: body.id, name: body.name };
 }
 
+/** A 1x1 transparent PNG. */
+const PNG_BASE64 =
+	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+/**
+ * Uploads a media library attachment and returns its id. Defaults to an image;
+ * pass a text file to get an attachment that is not an image.
+ */
+async function createAttachment(
+	page,
+	nonce,
+	{ filename = `pixel-${ Date.now() }.png`, mime = 'image/png', base64 = PNG_BASE64 } = {}
+) {
+	const { status, body } = await page.evaluate(
+		async ( { url, restNonce, name, type, data } ) => {
+			const bytes = Uint8Array.from( atob( data ), ( c ) => c.charCodeAt( 0 ) );
+			const response = await fetch( url, {
+				method: 'POST',
+				headers: {
+					'Content-Type': type,
+					'Content-Disposition': `attachment; filename="${ name }"`,
+					'X-WP-Nonce': restNonce,
+				},
+				credentials: 'same-origin',
+				body: bytes,
+			} );
+			return { status: response.status, body: await response.json() };
+		},
+		{ url: restUrl( '/wp/v2/media' ), restNonce: nonce, name: filename, type: mime, data: base64 }
+	);
+
+	if ( status !== 201 ) {
+		throw new Error( `Could not upload "${ filename }": ${ status } ${ JSON.stringify( body ) }` );
+	}
+
+	return body.id;
+}
+
 module.exports = {
+	createAttachment,
 	ADMIN_USER,
 	ADMIN_PASSWORD,
 	PLUGIN_PHP_FILES,

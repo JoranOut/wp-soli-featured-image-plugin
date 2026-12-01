@@ -2,6 +2,8 @@
 
 namespace Soli\FeaturedImage;
 
+if (!defined('ABSPATH')) exit; // Exit if accessed directly
+
 /*
   Plugin Name: Soli Featured Image Plugin
   Version: 2.0.3
@@ -11,7 +13,6 @@ namespace Soli\FeaturedImage;
 require_once 'updater.php';
 require_once 'blocks/block.php';
 
-if (!defined('ABSPATH')) exit; // Exit if accessed directly
 define('SOLI_FEATURED_IMAGE__PLUGIN_DIR_PATH', plugin_dir_path(__FILE__));
 define('SOLI_FEATURED_IMAGE__PLUGIN_DIR_URL', plugin_dir_url(__FILE__));
 define('SOLI_FEATURED_IMAGE__PLUGIN_VERSION', "2.0.3");

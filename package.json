@@ -30,7 +30,7 @@
   "devDependencies": {
     "@playwright/test": "^1.62.1",
     "@wordpress/env": "^12.1.0",
-    "@wordpress/scripts": "^37.0.0",
+    "@wordpress/scripts": "^38.0.0",
     "archiver": "^8.0.0",
     "express": "^5.0.0"
   }
